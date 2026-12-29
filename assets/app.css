@@ -1869,7 +1869,8 @@ img,video,canvas,.wall-card,.art-credit-thumb,.lb-fig,.art-squircle,.holo-poster
   text-shadow:0 1px 6px rgba(0,0,0,.6);
 }
 @keyframes vidSpin{to{transform:rotate(360deg)}}
-.is-mirrored.has-frame:not(.is-buffering) .vid-loader{opacity:0}
+.is-mirrored.has-frame:not(.is-buffering) .vid-loader{opacity:0;visibility:hidden}
+.is-mirrored.has-frame:not(.is-buffering) .vid-spinner{animation-play-state:paused}
 .sp-fail,#cin-fail{z-index:5!important}
 /* Transparent protective shield over lightbox poster */
 .lb-fig{position:relative}
