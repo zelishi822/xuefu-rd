@@ -2006,9 +2006,10 @@ window.ScreenManifests = {"r01":[2,[2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,
 (function () {
   const STREAM_DIR = 's2';
   const SCRAMBLE_BYTES = 2048;
-  const MAX_CACHE_CHUNKS = 10;
+  const MAX_CACHE_CHUNKS = 24;
   const instances = new WeakMap();
   const mirrors = new WeakMap();
+  const lookaheadCtrls = new WeakMap(); // video -> Set<AbortController>
   const chunkCache = new Map(); // absUrl -> raw ArrayBuffer (un-decoded)
   const inflight = new Map();   // absUrl -> Promise<ArrayBuffer>
   let activePrefetchCtrls = [];
@@ -2135,23 +2136,52 @@ window.ScreenManifests = {"r01":[2,[2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,
     activePrefetchCtrls = [];
   }
 
-  function kickInitialFetch(alias) {
+  function cancelLookahead(video) {
+    if (!video) return;
+    const set = lookaheadCtrls.get(video);
+    if (!set) return;
+    for (const ctrl of set) {
+      try { ctrl.abort(); } catch {}
+    }
+    set.clear();
+  }
+
+  function pumpLookahead(alias, fromIdx, count, video) {
+    if (!video || !instances.has(video)) return;
     const all = window.ScreenManifests;
     const entry = all && all[alias];
-    const maxSegs = entry && Array.isArray(entry[1]) ? entry[1].length : 3;
-    const startLookahead = () => {
-      for (let i = 1; i < Math.min(3, maxSegs); i++) {
-        const u = chunkUrl(alias, i);
-        if (chunkCache.has(u) || inflight.has(u)) continue;
-        fetchChunkRaw(u, { method: 'GET', credentials: 'same-origin' }).catch(() => {});
+    const maxSegs = entry && Array.isArray(entry[1]) ? entry[1].length : (fromIdx + count);
+    let set = lookaheadCtrls.get(video);
+    if (!set) {
+      set = new Set();
+      lookaheadCtrls.set(video, set);
+    }
+    const end = Math.min(fromIdx + count, maxSegs);
+    for (let i = fromIdx; i < end; i++) {
+      const u = chunkUrl(alias, i);
+      if (chunkCache.has(u) || inflight.has(u)) continue;
+      const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+      const opts = { method: 'GET', credentials: 'same-origin' };
+      if (ctrl) {
+        opts.signal = ctrl.signal;
+        set.add(ctrl);
       }
-    };
+      fetchChunkRaw(u, opts)
+        .catch(() => {})
+        .finally(() => { if (ctrl) set.delete(ctrl); });
+    }
+  }
+
+  function kickInitialFetch(alias, video, hls) {
     const c0Url = chunkUrl(alias, 0);
     if (chunkCache.has(c0Url)) {
-      startLookahead();
+      pumpLookahead(alias, 1, 3, video);
       return;
     }
-    fetchChunkRaw(c0Url, { method: 'GET', credentials: 'same-origin' }).then(startLookahead, () => {});
+    fetchChunkRaw(c0Url, { method: 'GET', credentials: 'same-origin' })
+      .then(() => {
+        if (instances.get(video) === hls) pumpLookahead(alias, 1, 3, video);
+      }, () => {});
   }
 
   function prefetch(rawUrl, count) {
@@ -2263,6 +2293,13 @@ window.ScreenManifests = {"r01":[2,[2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,
 
       const isRange = Boolean(context.rangeEnd);
       const useShared = context.responseType === 'arraybuffer' && !isRange && urlParts && urlParts.file !== 'm.dat';
+      if (useShared && this._boundVideo && urlParts) {
+        const cm = /^c(\d+)\.dat$/i.exec(urlParts.file);
+        if (cm) {
+          const idx = Number(cm[1]);
+          if (idx >= 1) pumpLookahead(urlParts.alias, idx + 1, 3, this._boundVideo);
+        }
+      }
       this.ctrl = (!useShared && typeof AbortController === 'function') ? new AbortController() : null;
       const timeoutMs = (config && config.timeout) || 20000;
       this._clearTimer();
@@ -2354,6 +2391,15 @@ window.ScreenManifests = {"r01":[2,[2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,
         }
       });
     }
+  }
+
+  function createLoaderFor(video) {
+    return class BoundSecureStreamLoader extends SecureStreamLoader {
+      constructor(config) {
+        super(config);
+        this._boundVideo = video;
+      }
+    };
   }
 
   function syncMuteUi(video) {
@@ -2552,6 +2598,7 @@ window.ScreenManifests = {"r01":[2,[2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,
 
   function detach(video) {
     if (!video) return;
+    cancelLookahead(video);
     const prev = instances.get(video);
     if (prev) {
       try { prev.destroy(); } catch {}
@@ -2612,7 +2659,6 @@ window.ScreenManifests = {"r01":[2,[2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,
       if (parts) {
         // Keep any matching hover prefetch alive; abort unrelated idle prefetches so bandwidth goes to this film
         cancelIdlePrefetches(parts.alias);
-        kickInitialFetch(parts.alias);
       }
 
       const preferMMS = !window.MediaSource && Boolean(window.ManagedMediaSource);
@@ -2624,9 +2670,9 @@ window.ScreenManifests = {"r01":[2,[2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,
           progressive: false,
           startFragPrefetch: true,
           preferManagedMediaSource: preferMMS,
-          loader: SecureStreamLoader,
-          maxBufferLength: 14,
-          maxMaxBufferLength: 24,
+          loader: createLoaderFor(video),
+          maxBufferLength: 20,
+          maxMaxBufferLength: 36,
           backBufferLength: 16,
           maxBufferHole: 0.5,
           fragLoadingMaxRetry: 4,
@@ -2638,6 +2684,7 @@ window.ScreenManifests = {"r01":[2,[2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,
       }
 
       instances.set(video, hls);
+      if (parts) kickInitialFetch(parts.alias, video, hls);
       let recoveredMedia = 0;
       let retriedNet = 0;
 
@@ -3301,6 +3348,8 @@ window.ScreenManifests = {"r01":[2,[2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,
       img.src = src;
       img.alt = f.fullLabel;
       img.loading = 'lazy';
+      img.decoding = 'async';
+      try { img.fetchPriority = 'low'; } catch {}
       card.append(img);
 
       const scrim = document.createElement('div');
