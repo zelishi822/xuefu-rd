@@ -2146,22 +2146,38 @@ window.ScreenManifests = {"r01":[2,[2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,
     set.clear();
   }
 
-  function pumpLookahead(alias, fromIdx, count, video) {
+  function bufferAhead(video) {
+    if (!video || !video.buffered) return 0;
+    const ct = video.currentTime || 0;
+    for (let i = 0; i < video.buffered.length; i++) {
+      const s = video.buffered.start(i);
+      const e = video.buffered.end(i);
+      if (ct >= s - 0.15 && ct <= e + 0.15) return Math.max(0, e - ct);
+    }
+    return video.buffered.length ? Math.max(0, video.buffered.end(video.buffered.length - 1) - ct) : 0;
+  }
+
+  function pumpLookahead(alias, fromIdx, video) {
     if (!video || !instances.has(video)) return;
+    const ahead = bufferAhead(video);
+    const want = ahead >= 4.5 ? 2 : ahead >= 2.2 ? 1 : 0;
+    if (want <= 0) return;
+
     const all = window.ScreenManifests;
     const entry = all && all[alias];
-    const maxSegs = entry && Array.isArray(entry[1]) ? entry[1].length : (fromIdx + count);
+    const maxSegs = entry && Array.isArray(entry[1]) ? entry[1].length : (fromIdx + want);
     let set = lookaheadCtrls.get(video);
     if (!set) {
       set = new Set();
       lookaheadCtrls.set(video, set);
     }
-    const end = Math.min(fromIdx + count, maxSegs);
-    for (let i = fromIdx; i < end; i++) {
+    if (set.size >= want) return;
+    const end = Math.min(fromIdx + want, maxSegs);
+    for (let i = fromIdx; i < end && set.size < want; i++) {
       const u = chunkUrl(alias, i);
       if (chunkCache.has(u) || inflight.has(u)) continue;
       const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
-      const opts = { method: 'GET', credentials: 'same-origin' };
+      const opts = { method: 'GET', credentials: 'same-origin', priority: 'low' };
       if (ctrl) {
         opts.signal = ctrl.signal;
         set.add(ctrl);
@@ -2174,14 +2190,21 @@ window.ScreenManifests = {"r01":[2,[2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,
 
   function kickInitialFetch(alias, video, hls) {
     const c0Url = chunkUrl(alias, 0);
+    const c1Url = chunkUrl(alias, 1);
+    const all = window.ScreenManifests;
+    const entry = all && all[alias];
+    const maxSegs = entry && Array.isArray(entry[1]) ? entry[1].length : 2;
+    const warmC1 = () => {
+      if (instances.get(video) !== hls || maxSegs <= 1) return;
+      if (chunkCache.has(c1Url) || inflight.has(c1Url)) return;
+      fetchChunkRaw(c1Url, { method: 'GET', credentials: 'same-origin', priority: 'high' }).catch(() => {});
+    };
     if (chunkCache.has(c0Url)) {
-      pumpLookahead(alias, 1, 3, video);
+      warmC1();
       return;
     }
-    fetchChunkRaw(c0Url, { method: 'GET', credentials: 'same-origin' })
-      .then(() => {
-        if (instances.get(video) === hls) pumpLookahead(alias, 1, 3, video);
-      }, () => {});
+    fetchChunkRaw(c0Url, { method: 'GET', credentials: 'same-origin', priority: 'high' })
+      .then(warmC1, () => {});
   }
 
   function prefetch(rawUrl, count) {
@@ -2293,13 +2316,6 @@ window.ScreenManifests = {"r01":[2,[2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,
 
       const isRange = Boolean(context.rangeEnd);
       const useShared = context.responseType === 'arraybuffer' && !isRange && urlParts && urlParts.file !== 'm.dat';
-      if (useShared && this._boundVideo && urlParts) {
-        const cm = /^c(\d+)\.dat$/i.exec(urlParts.file);
-        if (cm) {
-          const idx = Number(cm[1]);
-          if (idx >= 1) pumpLookahead(urlParts.alias, idx + 1, 3, this._boundVideo);
-        }
-      }
       this.ctrl = (!useShared && typeof AbortController === 'function') ? new AbortController() : null;
       const timeoutMs = (config && config.timeout) || 20000;
       this._clearTimer();
@@ -2319,7 +2335,7 @@ window.ScreenManifests = {"r01":[2,[2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,
       }
 
       const req = useShared
-        ? fetchChunkRaw(absUrl, { method: 'GET', credentials: 'same-origin' })
+        ? fetchChunkRaw(absUrl, { method: 'GET', credentials: 'same-origin', priority: 'high' })
         : fetch(absUrl, opts).then((res) => {
             if (!res.ok) {
               const err = new Error('HTTP ' + res.status);
@@ -2372,6 +2388,20 @@ window.ScreenManifests = {"r01":[2,[2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,
 
         if (this.callbacks && this.callbacks.onSuccess) {
           this.callbacks.onSuccess({ url: finalUrl, data, code: status || 200 }, st, context, res);
+        }
+        if (useShared && this._boundVideo && parts) {
+          const cm = /^c(\d+)\.dat$/i.exec(parts.file);
+          if (cm) {
+            const idx = Number(cm[1]);
+            const vRef = this._boundVideo;
+            if (idx >= 1) {
+              const curHls = instances.get(vRef);
+              pumpLookahead(parts.alias, idx + 1, vRef);
+              setTimeout(() => {
+                if (curHls && instances.get(vRef) === curHls) pumpLookahead(parts.alias, idx + 1, vRef);
+              }, 80);
+            }
+          }
         }
       }).catch((err) => {
         this._clearTimer();
