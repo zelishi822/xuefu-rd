@@ -1317,11 +1317,9 @@ dialog::backdrop{background:rgba(5,5,5,.92);backdrop-filter:blur(10px)}
 #cube-deck{
   position:absolute;inset:0;z-index:2;overflow:clip;isolation:isolate;user-select:none;
   touch-action:none;--print:min(50vw,60dvh,calc((100dvh - 246px)*.822));
-  --edge:calc(var(--print)*.34);--throw:calc(var(--print)*.137);
-  animation:appearDeck .55s var(--ease-out) both
+  --edge:calc(var(--print)*.34);--throw:calc(var(--print)*.137)
 }
 .works-view[data-wmode=cube]{overflow:clip}
-@keyframes appearDeck{from{opacity:.02;transform:translateY(10px)}}
 .cube-field{position:absolute;inset:110px 0;display:grid;place-items:center}
 .cube-field:before{
   content:"";position:absolute;inset:-12vh 0;pointer-events:none;
@@ -1400,6 +1398,8 @@ dialog::backdrop{background:rgba(5,5,5,.92);backdrop-filter:blur(10px)}
 .works-view[data-wmode=cube] .ambient-bg{background:#101216}
 .works-view[data-wmode=cube] .ambient-bg img{display:none}
 .works-view[data-wmode=cube] .works-top,.works-view[data-wmode=cube] .works-subhead{background:transparent;border:0;backdrop-filter:none}
+.works-top,.works-subhead{transition:opacity .32s var(--ease-out),transform .38s var(--ease-out),background-color .4s ease,border-color .4s ease}
+.ambient-bg{transition:opacity .45s ease,background-color .45s ease}
 .works-subhead{grid-template-columns:auto 1fr auto;column-gap:2.3vw}
 .cat-tabs{position:relative;scrollbar-width:none;max-width:100%;gap:clamp(12px,1.4vw,25px);overflow-x:auto}
 .cat-tab{flex:none}

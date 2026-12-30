@@ -1156,6 +1156,25 @@ window.FilmCube=function({play,change,reduced,stills,catalog}){
   document.addEventListener('visibilitychange',()=>{if(!document.hidden)wake()});
   reduced.addEventListener?.('change',rest);
   return {step,sync:show,getSlot:slot,
+    warm(items){
+      if(!items||!items.length||run)return;
+      list=items;
+      for(let i=-1;i<=2;i++){
+        const film=items[wrap(i,items.length)];
+        if(!posters.has(film.src)){
+          const img=new Image();img.alt='';img.draggable=false;img.decoding='async';
+          img.src=stills[film.src];posters.set(film.src,img)
+        }
+      }
+      prepare();
+      if(model){
+        const estEdge=innerWidth<=860?Math.min(innerWidth*.88,(innerHeight-262)*.76)*.445:Math.min(innerWidth*.5,innerHeight*.6,(innerHeight-246)*.822)*.34;
+        const curEdge=body.clientWidth||estEdge||180;
+        model.resize(curEdge);
+        printAround(0);
+        model.draw({angle:0,pitch:pitch.value,yaw:yaw.value});
+      }
+    },
     mount(items,index=0){
       if(!items.length)return;
       clearTimeout(timer);drag=hand=null;skip=false;light(false);
@@ -1168,7 +1187,8 @@ window.FilmCube=function({play,change,reduced,stills,catalog}){
       poster.replaceChildren(...list.map(f=>posters.get(f.src)));
       for(const img of poster.children)img.classList.remove('is-current');
       mounted=null;root.hidden=false;run=true;last=0;
-      prepare();resize();show()
+      prepare();resize();show();
+      if(model){printAround(Math.round(turn));model.draw({angle:turn,pitch:pitch.value,yaw:yaw.value})}
     },
     resume(){run=true;resize();rest()},
     pause(){
@@ -1195,6 +1215,7 @@ window.FilmWall = function (view) {
     }
   }, {root: view, rootMargin: '0px 0px 28px'});
 
+  let idx = 0;
   for (const card of grid.children) {
     const img = card.querySelector('.wall-img');
     const [w,h] = window.SCREEN_STILLS_META?.[card.dataset.src] ||
@@ -1208,10 +1229,13 @@ window.FilmWall = function (view) {
     const play = document.createElement('span');
     play.className = 'wall-play';
     print.append(img,play);
-    if (reveal) {
+    if (reveal && idx >= 6) {
       card.classList.add('wall-wait');
       reveal.observe(card);
+    } else {
+      card.classList.add('in-wall');
     }
+    idx++;
 
     let frame = 0, x = 0, y = 0;
     function tilt() {
@@ -2904,6 +2928,7 @@ window.ScreenManifests = {"r01":[2,[2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,
   let cinList = [];
   let cinPos = 0;
   let journey,styleProfile,chapters,transition,homePlayer=false;
+  let modeTransition=null,profileTransition=null,tabTransition=null;
   let prefetchTimer = 0;
   function schedulePrefetch(rawUrl, delayMs) {
     clearTimeout(prefetchTimer);
@@ -2945,13 +2970,16 @@ window.ScreenManifests = {"r01":[2,[2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,
   }
   const sq = (x) => x * x, max = Math.max, min = Math.min, exp = Math.exp;
   // Reuse the seeded, still projection when returning from the gallery.
-  let exposureKey = '';
+  let exposureKey = '', expW = 0, expH = 0, expDpr = 0;
   function expose() {
     const w = room.clientWidth || coverView.clientWidth, h = room.clientHeight || coverView.clientHeight;
     if (!h || !w) return;
+    const dpr = devicePixelRatio || 1;
     const portrait = w / h < 0.8;
-    const key = w + '/' + h + '/' + devicePixelRatio;
+    const key = w + '/' + h + '/' + dpr;
     if (exposureKey === key) return;
+    if (exposureKey && w === expW && dpr === expDpr && Math.abs(h - expH) <= 90) return;
+    expW = w; expH = h; expDpr = dpr;
     const W = roomCanvas.width = Math.round(min(w * min(devicePixelRatio || 1, 2), 1760, 2112 * w / h));
     const H = roomCanvas.height = Math.round(W * h / w);
     const cw = portrait ? 0.442 : min(0.307, 0.519 * h / w);
@@ -3175,24 +3203,45 @@ window.ScreenManifests = {"r01":[2,[2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,
     return gallery;
   }
 
+  const MODE_ORDER = ['cube', 'depth', 'wall', 'index'];
+  const viewOf = (m) => m === 'cube' ? cubeDeck : m === 'wall' ? wallView : m === 'index' ? indexView : galleryCanvas;
+  const PTABS = ['about', 'workflow', 'resume', 'credits', 'contact'];
+
+  function resetModeViews(keepMode) {
+    MODE_ORDER.forEach((m) => {
+      const el = viewOf(m);
+      if (!el) return;
+      if (gsap) gsap.set(el, { clearProps: 'transform,opacity' });
+      if (m !== keepMode) el.hidden = true;
+    });
+  }
+
   function enterWorks(mode='cube',reverse=false) {
     if (inWorks) return;
     if(screening)closeInlinePlayer();
-    transition?.kill();inWorks=true;
+    transition?.kill();
+    modeTransition?.kill();
+    inWorks=true;
     setCoverProjecting(false);
+    const targetMode = typeof mode==='string'?mode:'cube';
+    if (gsap && !reduced.matches) {
+      gsap.set(worksView, { opacity: 0, y: reverse ? -22 : 22, scale: 0.985 });
+    }
     worksView.hidden = false;
-    setWorksMode(typeof mode==='string'?mode:'cube',reverse);
+    setWorksMode(targetMode, reverse, { silent: true });
     journey?.sync();
     $('#ws-count').textContent = '[' + visibleList.length + ']';
 
     if (gsap && !reduced.matches) {
-      transition=gsap.timeline()
-        .fromTo(room,{opacity:1,scale:1}, { scale: 1.14, opacity: 0, duration: 0.54, ease: 'power3.inOut' }, 0)
-        .fromTo(worksView, { opacity: 0, y: 16 }, { opacity: 1, y: 0, duration: 0.46, ease: 'power3.out', clearProps: 'transform,opacity' }, 0.18)
-        .add(() => {
+      transition=gsap.timeline({
+        onComplete: () => {
           coverView.hidden = true;
-          gsap.set(room, { scale: 1, opacity: 1 });
-        });
+          gsap.set(room, { clearProps: 'transform,opacity' });
+          gsap.set(worksView, { clearProps: 'transform,opacity' });
+        }
+      })
+        .fromTo(room, { opacity: 1, scale: 1 }, { scale: 1.07, opacity: 0, duration: 0.52, ease: 'power3.inOut' }, 0)
+        .to(worksView, { opacity: 1, y: 0, scale: 1, duration: 0.50, ease: 'power3.out' }, 0.05);
     } else {
       coverView.hidden = true;
       worksView.style.opacity = '1';
@@ -3204,7 +3253,10 @@ window.ScreenManifests = {"r01":[2,[2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,
     if (!inWorks) return;
     if (screening) closeInlinePlayer();
     toggleZen(false);
-    transition?.kill();cube.pause();inWorks = false;
+    transition?.kill();
+    modeTransition?.kill();
+    cube.pause();
+    inWorks = false;
     gallery?.pause?.();
     const firstReturn = coverView.classList.contains('is-first-visit');
     coverView.classList.remove('is-first-visit');
@@ -3212,20 +3264,24 @@ window.ScreenManifests = {"r01":[2,[2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,
       el.removeAttribute('aria-hidden');
       el.inert = false;
     });
-    coverView.hidden = false;journey?.sync();
+    if (gsap && !reduced.matches) gsap.set(room, { opacity: 1, scale: 1.06 });
+    coverView.hidden = false;
+    journey?.sync();
     updateCoverGateTitle();
     expose();
     if (gsap && !reduced.matches) {
-      const tl = transition = gsap.timeline()
-        .to(worksView, { opacity: 0, duration: 0.32, ease: 'power2.inOut' }, 0)
-        .fromTo(room, { scale: 1.1, opacity: 0.45 }, { scale: 1, opacity: 1, duration: 0.54, ease: 'power3.out', clearProps: 'opacity' }, 0.08)
-        .add(() => {
+      const tl = transition = gsap.timeline({
+        onComplete: () => {
           worksView.hidden = true;
-          gsap.set(worksView, { opacity: 1 });
-        });
+          gsap.set(worksView, { clearProps: 'transform,opacity' });
+          gsap.set(room, { clearProps: 'transform,opacity' });
+        }
+      })
+        .to(worksView, { opacity: 0, y: 18, scale: 0.988, duration: 0.40, ease: 'power3.inOut' }, 0)
+        .to(room, { scale: 1, opacity: 1, duration: 0.52, ease: 'power3.out' }, 0.04);
       if (firstReturn) {
-        tl.fromTo('.cover-top', { opacity: 0, y: -8 }, { opacity: 1, y: 0, duration: 0.5, ease: 'power3.out', clearProps: 'transform,opacity' }, 0.24)
-          .fromTo('.cover-base', { opacity: 0, y: 10 }, { opacity: 1, y: 0, duration: 0.5, ease: 'power3.out', clearProps: 'transform,opacity' }, 0.24);
+        tl.fromTo('.cover-top', { opacity: 0, y: -8 }, { opacity: 1, y: 0, duration: 0.5, ease: 'power3.out', clearProps: 'transform,opacity' }, 0.22)
+          .fromTo('.cover-base', { opacity: 0, y: 10 }, { opacity: 1, y: 0, duration: 0.5, ease: 'power3.out', clearProps: 'transform,opacity' }, 0.22);
       }
     } else {
       worksView.hidden = true;
@@ -3327,12 +3383,21 @@ window.ScreenManifests = {"r01":[2,[2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,
     }
   }
 
-  function setWorksMode(mode,reverse=false) {
-    if(screening)closeInlinePlayer();
-    cube.pause();
-    if(mode==='cube'&&!cubeList.length)selectCategory('all');
-    cubeDeck.hidden=mode!=='cube';
+  function setWorksMode(mode, reverse=false, opts={}) {
+    if (screening) closeInlinePlayer();
+    const prevMode = wMode;
+    const prevEl = viewOf(prevMode);
+    if (mode === 'cube' && !cubeList.length) selectCategory('all');
     if (mode === 'depth' && !ensureGallery()) mode = 'wall';
+    const nextEl = viewOf(mode);
+    const animateSwitch = !opts.silent && gsap && !reduced.matches && inWorks && prevMode !== mode && prevEl && nextEl && !prevEl.hidden;
+
+    if (modeTransition) {
+      modeTransition.kill();
+      modeTransition = null;
+      resetModeViews(prevMode);
+    }
+
     wMode = mode;
     worksView.dataset.wmode = mode;
     journey?.sync();
@@ -3341,27 +3406,54 @@ window.ScreenManifests = {"r01":[2,[2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,
       b.classList.toggle('is-active',selected);
       b.setAttribute('aria-pressed',String(selected));
     });
-    if(mode==='wall'||mode==='index')setAmbient(activeFilm);
+    if (mode==='wall'||mode==='index') setAmbient(activeFilm);
 
-    wallView.hidden = mode !== 'wall';
-    indexView.hidden = mode !== 'index';
-    if (mode === 'depth') {
-      const g = gallery;
-      galleryCanvas.hidden = false;
-      g.setCategory(visibleList, CATEGORIES[activeCat]);
-      g.setMode('depth');
-      g.goToSlot(reverse?visibleList.length-1:0,true);
-      g.start();
-      updateHud(visibleList[activeSlot] || items[0], activeSlot, visibleList.length);
-    } else {
-      gallery?.pause?.();
-      galleryCanvas.hidden = true;
-      if(mode==='cube')cube.mount(cubeList,reverse?Math.min(2,cubeList.length-1):0);
-      else if (mode === 'wall')renderWall();
-      else renderIndex();
-      const scroll=mode==='wall'?wallView:indexView;
-      scroll.scrollTop=reverse?scroll.scrollHeight:0;
+    const mountNext = () => {
+      if (mode === 'depth') {
+        const g = gallery;
+        galleryCanvas.hidden = false;
+        g.setCategory(visibleList, CATEGORIES[activeCat]);
+        g.setMode('depth');
+        g.goToSlot(reverse?visibleList.length-1:0,true);
+        g.start();
+        updateHud(visibleList[activeSlot] || items[0], activeSlot, visibleList.length);
+      } else {
+        if (mode === 'cube') cube.mount(cubeList, reverse?Math.min(2,cubeList.length-1):0);
+        else if (mode === 'wall') renderWall();
+        else renderIndex();
+        const scroll = mode==='wall'?wallView:indexView;
+        if (mode === 'wall' || mode === 'index') scroll.scrollTop = reverse?scroll.scrollHeight:0;
+      }
+    };
+
+    if (!animateSwitch) {
+      cube.pause();
+      if (mode !== 'depth') gallery?.pause?.();
+      resetModeViews(mode);
+      nextEl.hidden = false;
+      mountNext();
+      return;
     }
+
+    const dir = typeof opts.dir === 'number'
+      ? opts.dir
+      : (MODE_ORDER.indexOf(mode) >= MODE_ORDER.indexOf(prevMode) ? 1 : -1);
+
+    // Pause inactive 3D loops only after fade-out completes so prevEl stays rendered cleanly
+    gsap.set(nextEl, { opacity: 0, y: 18 * dir });
+    nextEl.hidden = false;
+    mountNext();
+
+    modeTransition = gsap.timeline({
+      onComplete: () => {
+        if (prevMode === 'cube' && mode !== 'cube') cube.pause();
+        if (prevMode === 'depth' && mode !== 'depth') gallery?.pause?.();
+        resetModeViews(mode);
+        modeTransition = null;
+      }
+    })
+      .to(prevEl, { opacity: 0, y: -14 * dir, duration: 0.20, ease: 'power2.in' }, 0)
+      .to(nextEl, { opacity: 1, y: 0, duration: 0.40, ease: 'power3.out' }, 0.10);
   }
 
   function renderWall() {
@@ -3986,32 +4078,72 @@ window.ScreenManifests = {"r01":[2,[2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,
     chapters = window.DirectorChapters({root:profileSheet,profile,el,reduced});
   }
 
-  function switchProfileTab(tabKey) {
+  function resetProfilePanels(keepTab) {
+    PTABS.forEach((k) => {
+      const p = $('#panel-' + k);
+      if (!p) return;
+      if (gsap) gsap.set(p, { clearProps: 'transform,opacity' });
+      p.hidden = k !== keepTab;
+    });
+  }
+
+  function switchProfileTab(tabKey, opts={}) {
     if (tabKey === 'resume' && (!profile?.resume || !$('#panel-resume'))) tabKey = 'about';
+    const prevKey = activeProfileTab;
+    const prevPanel = $('#panel-' + prevKey);
+    const nextPanel = $('#panel-' + tabKey);
+    if (tabKey === prevKey && !opts.immediate && nextPanel && !nextPanel.hidden) return;
+
+    const dir = typeof opts.reverse === 'boolean'
+      ? (opts.reverse ? -1 : 1)
+      : (PTABS.indexOf(tabKey) >= PTABS.indexOf(prevKey) ? 1 : -1);
+
+    if (tabTransition) {
+      tabTransition.kill();
+      tabTransition = null;
+      resetProfilePanels(prevKey);
+    }
+
     activeProfileTab = tabKey;
     $$('#profile-tabs button').forEach((b) => {
       const on = b.dataset.ptab === tabKey;
       b.classList.toggle('is-active', on);
       b.setAttribute('aria-selected', String(on));
     });
-    ['about', 'workflow', 'resume', 'credits', 'contact'].forEach((k) => {
-      const p = $('#panel-' + k);
-      if (p) p.hidden = k !== tabKey;
-    });
-    profileSheet.scrollTop = 0;
-    journey?.sync();
-    const activePanel = $('#panel-' + tabKey);
-    chapters?.enter(tabKey);
-    if (gsap && !reduced.matches && activePanel) {
-      gsap.fromTo(activePanel,
-        { opacity: 0, y: 10 },
-        { opacity: 1, y: 0, duration: 0.32, ease: 'power3.out', clearProps: 'transform', overwrite: 'auto' }
-      );
+
+    const scrollTarget = () => {
+      profileSheet.scrollTop = opts.reverse ? profileSheet.scrollHeight : 0;
+    };
+
+    if (!opts.immediate && gsap && !reduced.matches && prevPanel && nextPanel && prevPanel !== nextPanel && !prevPanel.hidden) {
+      tabTransition = gsap.timeline({
+        onComplete: () => {
+          resetProfilePanels(tabKey);
+          tabTransition = null;
+        }
+      })
+        .to(prevPanel, { opacity: 0, y: -12 * dir, duration: 0.16, ease: 'power2.in' }, 0)
+        .add(() => {
+          prevPanel.hidden = true;
+          gsap.set(prevPanel, { clearProps: 'transform,opacity' });
+          scrollTarget();
+          gsap.set(nextPanel, { opacity: 0, y: 16 * dir });
+          nextPanel.hidden = false;
+          chapters?.enter(tabKey);
+          journey?.sync();
+        })
+        .to(nextPanel, { opacity: 1, y: 0, duration: 0.36, ease: 'power3.out' });
+    } else {
+      resetProfilePanels(tabKey);
+      scrollTarget();
+      chapters?.enter(tabKey);
+      journey?.sync();
     }
   }
 
-  function openProfile(tabKey) {
+  function openProfile(tabKey, opts={}) {
     toggleZen(false);
+    profileTransition?.kill();
     if (!inWorks) {
       setCoverProjecting(false);
     } else {
@@ -4019,20 +4151,53 @@ window.ScreenManifests = {"r01":[2,[2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,
       if (screening && !inlineVideo.paused) { inlineVideo.pause(); trToggle.textContent = '▶'; }
     }
     cube.pause();
-    profileSheet.hidden = false;
-    (inWorks?worksView:coverView).inert=true;
-    switchProfileTab(tabKey || activeProfileTab || 'about');
+    const baseView = inWorks ? worksView : coverView;
+    baseView.inert = true;
     if (gsap && !reduced.matches) {
-      gsap.fromTo(profileSheet, { opacity: 0 }, { opacity: 1, duration: 0.28, ease: 'power2.out', clearProps: 'opacity' });
+      gsap.set(profileSheet, { opacity: 0, y: opts.reverse ? -20 : 28 });
+    }
+    profileSheet.hidden = false;
+    switchProfileTab(tabKey || activeProfileTab || 'about', { immediate: true, reverse: Boolean(opts.reverse) });
+    if (gsap && !reduced.matches) {
+      profileTransition = gsap.timeline({
+        onComplete: () => {
+          gsap.set(profileSheet, { clearProps: 'transform,opacity' });
+          gsap.set(baseView, { clearProps: 'transform,opacity' });
+          profileTransition = null;
+        }
+      })
+        .to(baseView, { scale: 0.985, opacity: 0.62, duration: 0.38, ease: 'power3.out' }, 0)
+        .to(profileSheet, { opacity: 1, y: 0, duration: 0.44, ease: 'power3.out' }, 0);
     }
   }
-  function closeProfile() {
+  function closeProfile(opts={}) {
     if (profileSheet.hidden) return;
-    profileSheet.hidden = true;
-    worksView.inert=coverView.inert=false;
-    if(inWorks&&wMode==='cube'&&!screening)cube.resume();
-    journey?.sync();
+    profileTransition?.kill();
+    tabTransition?.kill();
+    tabTransition = null;
+    const baseView = inWorks ? worksView : coverView;
+    worksView.inert = coverView.inert = false;
+    if (inWorks && wMode === 'cube' && !screening) cube.resume();
     if (inWorks && wMode === 'depth') gallery?.start?.();
+    if (gsap && !reduced.matches) {
+      if (!opts.skipBase) gsap.set(baseView, { opacity: 0.72, scale: 0.988 });
+      profileTransition = gsap.timeline({
+        onComplete: () => {
+          profileSheet.hidden = true;
+          gsap.set(profileSheet, { clearProps: 'transform,opacity' });
+          if (!opts.skipBase) gsap.set(baseView, { clearProps: 'transform,opacity' });
+          profileTransition = null;
+          journey?.sync();
+        }
+      })
+        .to(profileSheet, { opacity: 0, y: opts.reverse ? 22 : -22, duration: 0.34, ease: 'power3.inOut' }, 0);
+      if (!opts.skipBase) {
+        profileTransition.to(baseView, { opacity: 1, scale: 1, duration: 0.40, ease: 'power3.out' }, 0.04);
+      }
+    } else {
+      profileSheet.hidden = true;
+      journey?.sync();
+    }
   }
 
   // Button bindings
@@ -4059,7 +4224,7 @@ window.ScreenManifests = {"r01":[2,[2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,
   $$('[data-profile-tab]').forEach((b) => b.onclick = () => openProfile(b.dataset.profileTab));
   $$('#profile-tabs button').forEach((b) => b.onclick = () => switchProfileTab(b.dataset.ptab));
   $('#btn-close-profile').onclick = closeProfile;
-  $('#btn-profile-home').onclick=()=>{closeProfile();backToCover()};
+  $('#btn-profile-home').onclick=()=>{backToCover();closeProfile({skipBase:true})};
   $$('#mode-tabs button').forEach((b) => b.onclick = () => setWorksMode(b.dataset.wmode));
   $('#btn-prev').onclick = () => gallery?.shift?.(-1);
   $('#btn-next').onclick = () => gallery?.shift?.(1);
@@ -4123,18 +4288,14 @@ window.ScreenManifests = {"r01":[2,[2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,
     if(key==='depth'&&!ensureGallery())key='wall';
     if(key==='cube'&&reverse&&!cubeList.length)key='cover';
     if(!['cover','wall','cube','depth','index'].includes(key)){
-      if(profileSheet.hidden)openProfile(key);else switchProfileTab(key);
-      if(reverse)profileSheet.scrollTop=profileSheet.scrollHeight;
+      if(profileSheet.hidden)openProfile(key,{reverse});
+      else switchProfileTab(key,{reverse});
       return
     }
-    if(!profileSheet.hidden)closeProfile();
+    if(!profileSheet.hidden)closeProfile({reverse});
     if(key==='cover'){backToCover();return}
     if(!inWorks)enterWorks(key,reverse);
-    else{
-      setWorksMode(key,reverse);
-      const el=key==='cube'?cubeDeck:key==='wall'?wallView:key==='depth'?galleryCanvas:indexView;
-      if(!reduced.matches)el.animate([{opacity:.34,transform:'translateY('+(reverse?-22:22)+'px)'},{opacity:1,transform:'none'}],{duration:460,easing:'cubic-bezier(.16,1,.3,1)'})
-    }
+    else setWorksMode(key,reverse,{dir:reverse?-1:1});
   }
   function getState(){
     const key=!profileSheet.hidden?activeProfileTab:!inWorks?'cover':wMode;
@@ -4158,6 +4319,9 @@ window.ScreenManifests = {"r01":[2,[2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,
   initCoverGrain();
   setCoverPreview(0, true);
   schedulePrefetch(mediaUrl(coverReel[0] || items[0]), 800);
+  const warmCube = () => { if (!inWorks && !screening) cube.warm(cubeList); };
+  if (typeof requestIdleCallback === 'function') requestIdleCallback(() => setTimeout(warmCube, 600), { timeout: 2200 });
+  else setTimeout(warmCube, 900);
   initCoverInteractions();
   expose();
   const aboutScene=window.DirectorScene(profileSheet,profile,()=>route('depth'));
